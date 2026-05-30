@@ -1,0 +1,44 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Família Dinossauro — Hora do Jantar 🦖</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <div id="app">
+    <header>
+      <h1>🦖 Família Dinossauro</h1>
+      <p class="subtitle">Hora do Jantar — ajude o Baby a pegar a comida!</p>
+    </header>
+
+    <div id="hud">
+      <span>🍖 Pontos: <strong id="score">0</strong></span>
+      <span>❤️ Vidas: <strong id="lives">3</strong></span>
+      <span>⭐ Recorde: <strong id="best">0</strong></span>
+    </div>
+
+    <canvas id="game" width="480" height="560"></canvas>
+
+    <div id="overlay" class="overlay">
+      <div class="card">
+        <h2 id="overlay-title">Bem-vindo à casa dos Sinclair!</h2>
+        <p id="overlay-text">
+          A Fran está cozinhando e o Baby está com fome.<br />
+          Mova o <strong>Baby</strong> para pegar a comida 🍗🥩🍰
+          e desvie da <strong>frigideira</strong> 🍳!
+        </p>
+        <p class="hint">Use as <strong>setas ⬅️ ➡️</strong> ou o <strong>mouse/toque</strong> para mover.</p>
+        <button id="start-btn">▶️ Começar</button>
+      </div>
+    </div>
+
+    <footer>
+      <p>"Não é a mamãe!" — Baby Sinclair</p>
+    </footer>
+  </div>
+
+  <script src="game.js"></script>
+</body>
+</html>
