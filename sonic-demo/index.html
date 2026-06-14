@@ -1,0 +1,732 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+<title>Spindash Sprint — Demo estilo Sonic</title>
+<style>
+  :root { --ink:#062a4a; }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html,body {
+    margin:0; height:100%; background:#0a0f1f; overflow:hidden;
+    font-family: 'Trebuchet MS', system-ui, sans-serif; color:#fff;
+    user-select:none; touch-action:none;
+  }
+  #wrap {
+    position:fixed; inset:0; display:flex; align-items:center; justify-content:center;
+    background: radial-gradient(circle at 50% 30%, #16223f, #060912 70%);
+  }
+  #game {
+    background:#000; image-rendering:pixelated; border-radius:10px;
+    box-shadow:0 12px 50px rgba(0,0,0,.6), 0 0 0 2px rgba(255,255,255,.06);
+    max-width:100vw; max-height:100vh;
+  }
+  /* Touch controls */
+  #touch { position:fixed; inset:0; pointer-events:none; display:none; }
+  .btn {
+    position:absolute; pointer-events:auto; display:flex; align-items:center; justify-content:center;
+    border-radius:50%; background:rgba(255,255,255,.12); border:2px solid rgba(255,255,255,.28);
+    color:#fff; font-size:26px; font-weight:bold; backdrop-filter:blur(3px);
+    width:74px; height:74px;
+  }
+  .btn:active { background:rgba(255,255,255,.32); }
+  #bL{ left:18px; bottom:96px; } #bR{ left:108px; bottom:96px; }
+  #bJ{ right:24px; bottom:110px; width:96px; height:96px; background:rgba(80,170,255,.22); border-color:rgba(120,200,255,.5);}
+  #bD{ right:128px; bottom:36px; }
+  @media (pointer:coarse){ #touch{ display:block; } }
+  #hint { position:fixed; left:50%; bottom:8px; transform:translateX(-50%); font-size:12px; opacity:.55; }
+</style>
+</head>
+<body>
+<div id="wrap"><canvas id="game" width="960" height="540"></canvas></div>
+
+<div id="touch">
+  <div class="btn" id="bL">◀</div>
+  <div class="btn" id="bR">▶</div>
+  <div class="btn" id="bD">⤓</div>
+  <div class="btn" id="bJ">⤴</div>
+</div>
+<div id="hint">← → mover · espaço/↑ pular · ↓ (parado) carregar spindash · R reinicia</div>
+
+<script>
+"use strict";
+/* ============================================================================
+   SPINDASH SPRINT — demonstração de plataforma com física de "momentum"
+   inspirada nos jogos clássicos do ouriço azul. Personagem, inimigos e
+   cenário são desenhados via Canvas (arte original), sem sprites de terceiros.
+   ========================================================================== */
+
+const cv = document.getElementById('game');
+const ctx = cv.getContext('2d');
+const W = cv.width, H = cv.height;
+
+/* ----- escala responsiva mantendo proporção ----- */
+function fit(){
+  const s = Math.min(window.innerWidth/W, window.innerHeight/H);
+  cv.style.width = (W*s)+'px';
+  cv.style.height = (H*s)+'px';
+}
+window.addEventListener('resize', fit); fit();
+
+/* ====================== ÁUDIO (WebAudio, sem arquivos) ====================== */
+let AC=null;
+function actx(){ if(!AC){ try{ AC = new (window.AudioContext||window.webkitAudioContext)(); }catch(e){} } return AC; }
+function beep(freq, dur=0.08, type='square', vol=0.05, slide=0){
+  const a = actx(); if(!a) return;
+  const o = a.createOscillator(), g = a.createGain();
+  o.type=type; o.frequency.value=freq;
+  if(slide) o.frequency.exponentialRampToValueAtTime(Math.max(40,freq+slide), a.currentTime+dur);
+  g.gain.value=vol; g.gain.exponentialRampToValueAtTime(0.0001, a.currentTime+dur);
+  o.connect(g); g.connect(a.destination); o.start(); o.stop(a.currentTime+dur);
+}
+const SFX = {
+  jump:  ()=>beep(520,0.12,'square',0.05,260),
+  ring:  ()=>{ beep(988,0.07,'sine',0.06); setTimeout(()=>beep(1319,0.09,'sine',0.06),60); },
+  charge:()=>beep(180,0.05,'sawtooth',0.04,140),
+  dash:  ()=>beep(220,0.18,'sawtooth',0.06,520),
+  pop:   ()=>{ beep(440,0.06,'square',0.06,-200); setTimeout(()=>beep(180,0.12,'square',0.05,-80),50); },
+  hurt:  ()=>beep(160,0.25,'sawtooth',0.06,-90),
+  spring:()=>beep(660,0.15,'triangle',0.06,520),
+  goal:  ()=>{ [523,659,784,1047].forEach((f,i)=>setTimeout(()=>beep(f,0.15,'triangle',0.06),i*120)); },
+};
+
+/* ============================== INPUT ============================== */
+const keys = {};
+const press = (k,v)=>{ keys[k]=v; };
+window.addEventListener('keydown', e=>{
+  if(['ArrowLeft','ArrowRight','ArrowUp','ArrowDown','Space'].includes(e.code)) e.preventDefault();
+  if(e.code==='KeyR') resetGame();
+  if(e.repeat) return;
+  actx();
+  if(e.code==='ArrowLeft') press('L',1);
+  if(e.code==='ArrowRight') press('R',1);
+  if(e.code==='ArrowUp'||e.code==='Space') press('J',1);
+  if(e.code==='ArrowDown') press('D',1);
+});
+window.addEventListener('keyup', e=>{
+  if(e.code==='ArrowLeft') press('L',0);
+  if(e.code==='ArrowRight') press('R',0);
+  if(e.code==='ArrowUp'||e.code==='Space') press('J',0);
+  if(e.code==='ArrowDown') press('D',0);
+});
+function bindBtn(id,k){
+  const el=document.getElementById(id);
+  const on=e=>{ e.preventDefault(); actx(); press(k,1); };
+  const off=e=>{ e.preventDefault(); press(k,0); };
+  el.addEventListener('touchstart',on,{passive:false});
+  el.addEventListener('touchend',off,{passive:false});
+  el.addEventListener('touchcancel',off,{passive:false});
+  el.addEventListener('mousedown',on); el.addEventListener('mouseup',off);
+}
+bindBtn('bL','L'); bindBtn('bR','R'); bindBtn('bJ','J'); bindBtn('bD','D');
+
+/* ============================== NÍVEL ============================== */
+// Plataformas: {x,y,w,h}. O chão é uma faixa larga com colinas decorativas.
+const LEVEL_W = 6400;
+const GROUND_Y = 440;
+
+const platforms = [
+  {x:0,    y:GROUND_Y, w:1400, h:200},
+  {x:1500, y:GROUND_Y, w:1100, h:200},
+  {x:2700, y:GROUND_Y, w:3700, h:200},
+  // plataformas flutuantes
+  {x:520,  y:330, w:180, h:24},
+  {x:820,  y:250, w:150, h:24},
+  {x:1150, y:300, w:170, h:24},
+  {x:1620, y:320, w:160, h:24},
+  {x:1880, y:240, w:150, h:24},
+  {x:2150, y:180, w:140, h:24},
+  {x:2980, y:330, w:200, h:24},
+  {x:3300, y:260, w:160, h:24},
+  {x:3700, y:330, w:180, h:24},
+  {x:4250, y:300, w:160, h:24},
+  {x:4600, y:220, w:150, h:24},
+  {x:5050, y:320, w:200, h:24},
+  {x:5500, y:260, w:180, h:24},
+];
+
+// molas
+const springs = [
+  {x:1340, y:GROUND_Y-26, used:0},
+  {x:3640, y:330-26,      used:0},
+  {x:5470, y:GROUND_Y-26, used:0},
+];
+
+// anéis (gerados em arcos + linhas)
+let rings = [];
+function buildRings(){
+  rings = [];
+  const add=(x,y)=>rings.push({x,y,got:0,t:Math.random()*6});
+  for(let i=0;i<6;i++) add(360+i*40, 380);
+  // arco sobre a 1ª plataforma flutuante
+  for(let i=0;i<7;i++){ const a=Math.PI*(i/6); add(520+i*30, 300-Math.sin(a)*70); }
+  for(let i=0;i<5;i++) add(840+i*32, 210);
+  for(let i=0;i<6;i++) add(1160+i*30, 260);
+  for(let i=0;i<8;i++) add(1900+i*30, 200-Math.sin(Math.PI*i/7)*40);
+  for(let i=0;i<6;i++) add(2180+i*26, 140);
+  for(let i=0;i<10;i++) add(2750+i*36, 380);
+  for(let i=0;i<6;i++) add(3320+i*28, 220);
+  for(let i=0;i<7;i++) add(4270+i*26, 260);
+  for(let i=0;i<6;i++) add(4630+i*26, 180);
+  for(let i=0;i<8;i++) add(5080+i*30, 280);
+  for(let i=0;i<6;i++) add(5520+i*28, 220);
+}
+
+// inimigos (robôs-besouro originais), patrulham um trecho
+let foes = [];
+function buildFoes(){
+  foes = [
+    {x:700,  y:GROUND_Y-26, x0:640,  x1:980,  dir:1, dead:0, t:0},
+    {x:1750, y:GROUND_Y-26, x0:1620, x1:2050, dir:1, dead:0, t:0},
+    {x:3050, y:GROUND_Y-26, x0:2900, x1:3300, dir:-1,dead:0, t:0},
+    {x:3950, y:GROUND_Y-26, x0:3800, x1:4150, dir:1, dead:0, t:0},
+    {x:4900, y:GROUND_Y-26, x0:4750, x1:5180, dir:-1,dead:0, t:0},
+    {x:2150, y:180-26,      x0:2150, x1:2290, dir:1, dead:0, t:0},
+  ];
+}
+
+const goal = {x:6150, y:GROUND_Y-160};
+
+/* ============================== PLAYER ============================== */
+const P = {
+  x:120, y:300, w:30, h:40,
+  vx:0, vy:0,
+  onGround:false,
+  facing:1,
+  rolling:false,
+  spin:0,          // ângulo de giro p/ animação da bolinha
+  charge:0,        // carga do spindash
+  charging:false,
+  invuln:0,
+  rings:0,
+  lives:3,
+  alive:true,
+  anim:0,
+};
+
+// constantes de física (estilo "Genesis")
+const ACC=0.42, FRC=0.34, DEC=0.9, TOP=8.2, AIR=0.34;
+const GRAV=0.6, JUMP=12.2, ROLLFRC=0.06, MAXFALL=18;
+
+let camX=0, camY=0;
+let state='title';      // title | play | dead | win
+let timer=0, best = +(localStorage.getItem('ss_best')||0) || null;
+let shake=0, particles=[];
+
+function resetPlayer(keepRings){
+  P.x=120; P.y=300; P.vx=0; P.vy=0; P.onGround=false; P.facing=1;
+  P.rolling=false; P.charge=0; P.charging=false; P.invuln=90;
+  if(!keepRings) P.rings=0;
+  P.alive=true;
+}
+function resetGame(){
+  P.lives=3; P.rings=0; timer=0;
+  buildRings(); buildFoes();
+  springs.forEach(s=>s.used=0);
+  resetPlayer(false);
+  state='play';
+}
+
+/* ============================== COLISÃO ============================== */
+function aabb(ax,ay,aw,ah,bx,by,bw,bh){
+  return ax<bx+bw && ax+aw>bx && ay<by+bh && ay+ah>by;
+}
+
+function collidePlatforms(){
+  P.onGround=false;
+  for(const p of platforms){
+    if(!aabb(P.x-P.w/2, P.y-P.h, P.w, P.h, p.x, p.y, p.w, p.h)) continue;
+    // resolve no menor eixo de penetração
+    const px = P.x, py = P.y;
+    const overL = (px+P.w/2) - p.x;
+    const overR = (p.x+p.w) - (px-P.w/2);
+    const overT = (py) - p.y;
+    const overB = (p.y+p.h) - (py-P.h);
+    const minH = Math.min(overL,overR), minV=Math.min(overT,overB);
+    if(minV < minH){
+      if(overT < overB){ // caindo sobre o topo
+        if(P.vy>=0){ P.y = p.y; P.vy=0; P.onGround=true; }
+      } else {           // batendo a cabeça
+        if(P.vy<0){ P.y = p.y+p.h+P.h; P.vy=0; }
+      }
+    } else {
+      if(overL < overR){ P.x = p.x - P.w/2; if(P.vx>0) P.vx=0; }
+      else             { P.x = p.x+p.w + P.w/2; if(P.vx<0) P.vx=0; }
+    }
+  }
+}
+
+function spawnParticles(x,y,color,n,spd){
+  for(let i=0;i<n;i++){
+    const a=Math.random()*Math.PI*2, s=Math.random()*spd+1;
+    particles.push({x,y,vx:Math.cos(a)*s,vy:Math.sin(a)*s-1,life:1,color});
+  }
+}
+
+/* ============================== UPDATE ============================== */
+function update(){
+  if(state!=='play'){ // animações de fundo continuam
+    rings.forEach(r=>r.t+=0.1);
+    return;
+  }
+  timer += 1/60;
+
+  const L=keys.L, R=keys.R, J=keys.J, D=keys.D;
+
+  // ---- Spindash: parado no chão + segurando baixo, pressionar pulo carrega ----
+  if(P.onGround && D && Math.abs(P.vx)<0.6){
+    P.charging=true; P.rolling=true;
+    if(keys.J && !P._jPrev){ P.charge=Math.min(P.charge+2, 12); SFX.charge(); spawnParticles(P.x-P.facing*16,P.y-8,'#fff',4,3); }
+  } else if(P.charging){
+    // soltar -> dispara
+    P.charging=false;
+    if(P.charge>0){ P.vx = P.facing*(8 + P.charge*0.55); P.rolling=true; SFX.dash(); shake=6; spawnParticles(P.x,P.y-8,'#cde7ff',14,5); }
+    P.charge=0;
+  }
+  P._jPrev = keys.J;
+
+  if(!P.charging){
+    // ---- movimento horizontal ----
+    const acc = P.onGround ? (P.rolling?0:ACC) : AIR;
+    if(L && !R){ if(P.vx>0&&P.onGround&&!P.rolling) P.vx-=DEC; else P.vx-=acc; P.facing=-1; }
+    else if(R && !L){ if(P.vx<0&&P.onGround&&!P.rolling) P.vx+=DEC; else P.vx+=acc; P.facing=1; }
+    else if(P.onGround){
+      // atrito
+      const f = P.rolling?ROLLFRC:FRC;
+      if(Math.abs(P.vx)<=f) P.vx=0; else P.vx-=f*Math.sign(P.vx);
+    }
+
+    // iniciar rolar correndo + baixo
+    if(P.onGround && D && Math.abs(P.vx)>0.6) P.rolling=true;
+    if(P.onGround && !D && P.rolling && Math.abs(P.vx)<0.4) P.rolling=false;
+
+    // limite de velocidade
+    const cap = P.rolling?TOP*1.9:TOP;
+    P.vx = Math.max(-cap, Math.min(cap, P.vx));
+
+    // ---- pulo ----
+    if(P.onGround && J && !P._jLatch){ P.vy=-JUMP; P.onGround=false; SFX.jump(); P._jLatch=true; }
+    if(!J) P._jLatch=false;
+    // pulo variável
+    if(!J && P.vy<-4) P.vy=-4;
+  }
+
+  // ---- gravidade ----
+  P.vy = Math.min(P.vy+GRAV, MAXFALL);
+  P.x += P.vx; P.y += P.vy;
+
+  // limites do mundo
+  if(P.x<P.w/2){ P.x=P.w/2; if(P.vx<0)P.vx=0; }
+  if(P.x>LEVEL_W-P.w/2){ P.x=LEVEL_W-P.w/2; if(P.vx>0)P.vx=0; }
+
+  collidePlatforms();
+
+  // caiu no abismo entre plataformas
+  if(P.y > H+200){ loseLife(); }
+
+  // animação de giro
+  if(P.rolling||!P.onGround) P.spin += Math.abs(P.vx)*0.06+0.25;
+  P.anim += Math.abs(P.vx)*0.05 + 0.05;
+  if(P.invuln>0) P.invuln--;
+
+  // ---- molas ----
+  for(const s of springs){
+    if(aabb(P.x-P.w/2,P.y-P.h,P.w,P.h, s.x-26,s.y-16,52,20) && P.vy>=0){
+      P.vy=-18; P.onGround=false; s.used=10; SFX.spring(); shake=4;
+    }
+    if(s.used>0) s.used--;
+  }
+
+  // ---- anéis ----
+  for(const r of rings){
+    r.t+=0.12;
+    if(r.got) continue;
+    if(aabb(P.x-P.w/2,P.y-P.h,P.w,P.h, r.x-12,r.y-12,24,24)){
+      r.got=1; P.rings++; SFX.ring(); spawnParticles(r.x,r.y,'#ffe14d',6,3);
+    }
+  }
+
+  // ---- inimigos ----
+  for(const f of foes){
+    if(f.dead){ f.t+=0.1; continue; }
+    f.x += f.dir*1.1; f.t+=0.1;
+    if(f.x<f.x0){ f.x=f.x0; f.dir=1; } if(f.x>f.x1){ f.x=f.x1; f.dir=-1; }
+    if(aabb(P.x-P.w/2,P.y-P.h,P.w,P.h, f.x-20,f.y-22,40,30)){
+      const attacking = P.rolling || !P.onGround && P.vy>0 || P.vy>1;
+      if(attacking && (P.vy>0 || P.rolling)){
+        f.dead=1; f.t=0; P.vy=-7; SFX.pop(); shake=5;
+        spawnParticles(f.x,f.y-10,'#9fb3c8',16,4);
+        spawnParticles(f.x,f.y-10,'#ffd166',8,4);
+        P.rings += 0; // recompensa: rebote
+      } else if(P.invuln<=0){
+        hit();
+      }
+    }
+  }
+
+  // ---- objetivo ----
+  if(aabb(P.x-P.w/2,P.y-P.h,P.w,P.h, goal.x-18,goal.y,36,160)){
+    win();
+  }
+
+  // partículas
+  for(const pt of particles){ pt.x+=pt.vx; pt.y+=pt.vy; pt.vy+=0.35; pt.life-=0.03; }
+  particles = particles.filter(p=>p.life>0);
+
+  // câmera (segue com folga e olha à frente)
+  const lookAhead = P.facing*60 + P.vx*8;
+  const tx = P.x + lookAhead - W/2;
+  const ty = P.y - H*0.62;
+  camX += (Math.max(0,Math.min(LEVEL_W-W, tx)) - camX)*0.12;
+  camY += (Math.max(-80,Math.min(120, ty)) - camY)*0.08;
+  if(shake>0) shake*=0.85;
+}
+
+function hit(){
+  if(P.invuln>0) return;
+  SFX.hurt(); shake=8;
+  if(P.rings>0){
+    // espalha anéis (alguns recuperáveis seria ideal; aqui só perde)
+    const lost=Math.min(P.rings, 20);
+    spawnParticles(P.x,P.y-16,'#ffe14d',Math.min(24,lost+6),5);
+    P.rings=0; P.invuln=110; P.vy=-7; P.vx=-P.facing*4;
+  } else {
+    loseLife();
+  }
+}
+function loseLife(){
+  P.lives--; SFX.hurt();
+  if(P.lives<=0){ state='dead'; }
+  else { resetPlayer(true); P.rings=0; }
+}
+function win(){
+  if(state==='win') return;
+  state='win'; SFX.goal();
+  if(best===null || timer<best){ best=timer; localStorage.setItem('ss_best', best.toFixed(2)); }
+}
+
+/* ============================== DESENHO ============================== */
+function bg(){
+  // céu gradiente
+  const g=ctx.createLinearGradient(0,0,0,H);
+  g.addColorStop(0,'#3aa0ff'); g.addColorStop(0.55,'#7fd0ff'); g.addColorStop(1,'#d6f3ff');
+  ctx.fillStyle=g; ctx.fillRect(0,0,W,H);
+
+  // sol
+  ctx.save(); ctx.globalAlpha=0.9;
+  ctx.fillStyle='#fff3b0'; ctx.beginPath(); ctx.arc(W-130-camX*0.02, 110, 56, 0, Math.PI*2); ctx.fill();
+  ctx.restore();
+
+  // nuvens (parallax leve)
+  ctx.fillStyle='rgba(255,255,255,.85)';
+  for(let i=0;i<8;i++){
+    const cx=((i*900 - camX*0.15)%(LEVEL_W*0.4)+LEVEL_W*0.4)%(W+400)-200;
+    const cy=70+ (i%3)*55;
+    cloud(cx,cy, 0.8+(i%3)*0.25);
+  }
+
+  // colinas distantes (parallax médio)
+  drawHills(camX*0.25, '#2f7d4f', H*0.62, 120, 600);
+  drawHills(camX*0.45, '#37925c', H*0.70, 90, 420);
+}
+function cloud(x,y,s){
+  ctx.beginPath();
+  ctx.arc(x,y,26*s,0,7); ctx.arc(x+30*s,y+6*s,20*s,0,7);
+  ctx.arc(x-28*s,y+8*s,18*s,0,7); ctx.arc(x+6*s,y-12*s,20*s,0,7);
+  ctx.fill();
+}
+function drawHills(off, color, baseY, amp, wl){
+  ctx.fillStyle=color;
+  ctx.beginPath(); ctx.moveTo(0,H);
+  for(let x=0;x<=W;x+=12){
+    const wx=x+off;
+    const y=baseY - Math.abs(Math.sin(wx/wl))*amp;
+    ctx.lineTo(x,y);
+  }
+  ctx.lineTo(W,H); ctx.closePath(); ctx.fill();
+}
+
+function drawPlatform(p){
+  const x=p.x-camX, y=p.y-camY;
+  if(x>W||x+p.w<0) return;
+  if(p.h>120){ // chão
+    // topo de grama
+    ctx.fillStyle='#5ec06b'; ctx.fillRect(x,y,p.w,18);
+    ctx.fillStyle='#3f9a52'; ctx.fillRect(x,y+14,p.w,8);
+    // terra
+    ctx.fillStyle='#9b5b35'; ctx.fillRect(x,y+18,p.w,p.h-18);
+    ctx.fillStyle='#84492a';
+    for(let i=0;i<p.w;i+=46){
+      ctx.fillRect(x+i+6, y+34, 22, 10);
+      ctx.fillRect(x+i+26, y+60, 22, 10);
+    }
+    // checkerboard estilo clássico na faixa superior da terra
+    ctx.globalAlpha=0.10;
+    for(let i=0;i<p.w;i+=26) for(let j=0;j<2;j++){
+      ctx.fillStyle=((i/26+j)%2)?'#000':'#fff';
+      ctx.fillRect(x+i, y+22+j*13, 26, 13);
+    }
+    ctx.globalAlpha=1;
+  } else { // plataforma flutuante
+    ctx.fillStyle='#5ec06b'; ctx.fillRect(x,y,p.w,10);
+    ctx.fillStyle='#7a4a2c'; ctx.fillRect(x,y+8,p.w,p.h-8);
+    ctx.fillStyle='rgba(0,0,0,.18)'; ctx.fillRect(x,y+p.h-4,p.w,4);
+  }
+}
+
+function drawRing(r){
+  if(r.got) return;
+  const x=r.x-camX, y=r.y-camY;
+  if(x<-30||x>W+30) return;
+  const sx=Math.abs(Math.cos(r.t))*0.9+0.1; // gira em torno do eixo Y
+  ctx.save(); ctx.translate(x,y); ctx.scale(sx,1);
+  ctx.lineWidth=5; ctx.strokeStyle='#ffd11a';
+  ctx.beginPath(); ctx.arc(0,0,11,0,7); ctx.stroke();
+  ctx.strokeStyle='#fff3a0'; ctx.lineWidth=2;
+  ctx.beginPath(); ctx.arc(0,0,11,0,7); ctx.stroke();
+  ctx.restore();
+}
+
+function drawSpring(s){
+  const x=s.x-camX, y=s.y-camY;
+  if(x<-40||x>W+40) return;
+  const c = s.used>0?6:0;
+  ctx.fillStyle='#d23'; ctx.fillRect(x-24, y+10-c, 48, 10);
+  ctx.fillStyle='#fff'; ctx.fillRect(x-24, y+14-c, 48, 3);
+  // sanfona
+  ctx.strokeStyle='#aaa'; ctx.lineWidth=4;
+  ctx.beginPath();
+  for(let i=0;i<3;i++){ ctx.moveTo(x-16, y+22+i*5-c*0.4); ctx.lineTo(x+16, y+25+i*5-c*0.4); }
+  ctx.stroke();
+  ctx.fillStyle='#e33'; ctx.fillRect(x-26, y-2-c, 52, 12);
+  ctx.fillStyle='#ffd166'; ctx.fillRect(x-26, y-2-c, 52, 4);
+}
+
+function drawFoe(f){
+  const x=f.x-camX, y=f.y-camY;
+  if(x<-60||x>W+60) return;
+  if(f.dead){
+    // explosão
+    ctx.fillStyle='#ffd166';
+    for(let i=0;i<8;i++){ const a=i/8*7+f.t; ctx.fillRect(x+Math.cos(a)*f.t*18, y-10+Math.sin(a)*f.t*18, 5,5); }
+    return;
+  }
+  // robô-besouro original
+  const bob=Math.sin(f.t*2)*2;
+  ctx.save(); ctx.translate(x,y+bob);
+  // pernas
+  ctx.fillStyle='#445'; ctx.fillRect(-16,-2,6,8); ctx.fillRect(10,-2,6,8);
+  // corpo
+  ctx.fillStyle='#c0392b'; ctx.beginPath(); ctx.ellipse(0,-12,20,14,0,0,7); ctx.fill();
+  ctx.fillStyle='#7d1f15'; ctx.beginPath(); ctx.ellipse(0,-12,20,14,0,0.2,Math.PI-0.2); ctx.fill();
+  // listra
+  ctx.fillStyle='#222'; ctx.fillRect(-1,-26,2,28);
+  // cabeça/olho
+  ctx.fillStyle='#dfe6ee'; ctx.beginPath(); ctx.arc(f.dir*10,-16,6,0,7); ctx.fill();
+  ctx.fillStyle='#e33'; ctx.beginPath(); ctx.arc(f.dir*12,-16,3,0,7); ctx.fill();
+  // antena
+  ctx.strokeStyle='#333'; ctx.lineWidth=2; ctx.beginPath(); ctx.moveTo(0,-24); ctx.lineTo(0,-34); ctx.stroke();
+  ctx.fillStyle='#ff0'; ctx.beginPath(); ctx.arc(0,-36,3,0,7); ctx.fill();
+  ctx.restore();
+}
+
+function drawGoal(){
+  const x=goal.x-camX, y=goal.y-camY;
+  // poste
+  ctx.fillStyle='#cdd6e0'; ctx.fillRect(x-4,y,8,160);
+  ctx.fillStyle='#9aa7b4'; ctx.fillRect(x-4,y,3,160);
+  // placa giratória
+  const spin=Math.sin(performance.now()/200);
+  ctx.save(); ctx.translate(x,y+24); ctx.scale(Math.max(0.2,Math.abs(spin)),1);
+  ctx.fillStyle = spin>0?'#3a7bd5':'#e33';
+  ctx.beginPath(); ctx.arc(0,0,24,0,7); ctx.fill();
+  ctx.fillStyle='#fff'; ctx.font='bold 22px Trebuchet MS'; ctx.textAlign='center'; ctx.textBaseline='middle';
+  ctx.fillText('★',0,1);
+  ctx.restore();
+  ctx.fillStyle='#fff'; ctx.font='12px Trebuchet MS'; ctx.textAlign='center';
+  ctx.fillText('META', x, y-8);
+}
+
+/* ---- desenho do herói: o "ouriço" (original, formas vetoriais) ---- */
+function drawHero(){
+  const x=P.x-camX, y=P.y-camY;
+  const blink = P.invuln>0 && (Math.floor(P.invuln/4)%2===0);
+  if(blink){ ctx.globalAlpha=0.35; }
+
+  if(P.rolling || (!P.onGround)){
+    // forma de bolinha em rotação
+    const r=18;
+    ctx.save(); ctx.translate(x, y-r);
+    ctx.rotate(P.spin*P.facing);
+    // corpo azul
+    ctx.fillStyle='#1565d8'; ctx.beginPath(); ctx.arc(0,0,r,0,7); ctx.fill();
+    ctx.fillStyle='#0d47a1';
+    for(let i=0;i<6;i++){ const a=i/6*7; ctx.beginPath(); ctx.moveTo(0,0);
+      ctx.lineTo(Math.cos(a)*r,Math.sin(a)*r); ctx.lineTo(Math.cos(a+0.5)*r,Math.sin(a+0.5)*r); ctx.fill(); }
+    // brilho
+    ctx.fillStyle='rgba(255,255,255,.5)'; ctx.beginPath(); ctx.arc(-5,-5,5,0,7); ctx.fill();
+    // motion blur do spindash
+    if(P.charging || Math.abs(P.vx)>10){
+      ctx.strokeStyle='rgba(255,255,255,.4)'; ctx.lineWidth=2;
+      for(let i=1;i<=3;i++){ ctx.beginPath(); ctx.arc(-P.facing*i*8,0,r-i*2,0.6,2.5); ctx.stroke(); }
+    }
+    ctx.restore();
+
+    // poeira de carga do spindash
+    if(P.charging){
+      ctx.fillStyle='rgba(255,255,255,.6)';
+      for(let i=0;i<3;i++) ctx.fillRect(x-P.facing*(20+i*8), y-6+Math.random()*8, 6,3);
+    }
+  } else {
+    // de pé / correndo
+    ctx.save(); ctx.translate(x,y); ctx.scale(P.facing,1);
+    const run=Math.abs(P.vx)>0.5;
+    const legPhase=Math.sin(P.anim*1.6);
+    // espinhos atrás
+    ctx.fillStyle='#0d47a1';
+    ctx.beginPath();
+    ctx.moveTo(-2,-30); ctx.lineTo(-22,-20); ctx.lineTo(-6,-18);
+    ctx.lineTo(-24,-8); ctx.lineTo(-4,-8); ctx.lineTo(-16,2); ctx.lineTo(-2,-4);
+    ctx.closePath(); ctx.fill();
+    // tênis
+    ctx.fillStyle='#e03a2f';
+    if(run){
+      ctx.fillRect(-2+legPhase*6,-6,12,8);
+      ctx.fillRect(-8-legPhase*6,-6,12,8);
+    } else {
+      ctx.fillRect(-9,-6,11,8); ctx.fillRect(2,-6,11,8);
+    }
+    ctx.fillStyle='#fff'; ctx.fillRect(-9,-2,24,3); // faixa do tênis
+    // corpo
+    ctx.fillStyle='#1565d8';
+    ctx.beginPath(); ctx.arc(0,-18,15,0,7); ctx.fill();
+    // barriga clara
+    ctx.fillStyle='#f0c98a';
+    ctx.beginPath(); ctx.ellipse(4,-12,8,9,0,0,7); ctx.fill();
+    // focinho
+    ctx.fillStyle='#f0c98a'; ctx.beginPath(); ctx.arc(11,-16,7,0,7); ctx.fill();
+    ctx.fillStyle='#222'; ctx.beginPath(); ctx.arc(15,-15,2.4,0,7); ctx.fill(); // nariz
+    // olho
+    ctx.fillStyle='#fff'; ctx.beginPath(); ctx.ellipse(6,-22,5,7,0,0,7); ctx.fill();
+    ctx.fillStyle='#1b2a6b'; ctx.beginPath(); ctx.ellipse(8,-21,2.4,4,0,0,7); ctx.fill();
+    // orelha
+    ctx.fillStyle='#1565d8'; ctx.beginPath(); ctx.moveTo(-2,-30); ctx.lineTo(2,-38); ctx.lineTo(6,-30); ctx.fill();
+    // braço
+    ctx.fillStyle='#f0c98a';
+    if(run){ ctx.beginPath(); ctx.arc(-legPhase*5,-14,3.5,0,7); ctx.fill(); }
+    ctx.restore();
+  }
+  ctx.globalAlpha=1;
+}
+
+function drawHUD(){
+  ctx.save();
+  ctx.font='bold 22px Trebuchet MS'; ctx.textBaseline='top'; ctx.textAlign='left';
+  // anéis
+  ctx.fillStyle='#ffd11a'; ctx.beginPath(); ctx.arc(28,24,11,0,7); ctx.fill();
+  ctx.lineWidth=4; ctx.strokeStyle='#caa400'; ctx.beginPath(); ctx.arc(28,24,11,0,7); ctx.stroke();
+  ctx.fillStyle='#fff'; ctx.fillText('× '+P.rings, 46, 13);
+  // tempo
+  ctx.fillStyle='#fff'; ctx.fillText('TEMPO '+timer.toFixed(1), 220, 13);
+  // vidas
+  ctx.fillStyle='#7fd0ff'; ctx.fillText('VIDAS', 430, 13);
+  for(let i=0;i<P.lives;i++){ ctx.fillStyle='#1565d8'; ctx.beginPath(); ctx.arc(520+i*26,24,9,0,7); ctx.fill(); }
+  // progresso
+  const prog=Math.min(1,P.x/goal.x);
+  ctx.fillStyle='rgba(0,0,0,.25)'; ctx.fillRect(W-230,18,200,12);
+  ctx.fillStyle='#ffd166'; ctx.fillRect(W-230,18,200*prog,12);
+  ctx.fillStyle='#1565d8'; ctx.beginPath(); ctx.arc(W-230+200*prog,24,9,0,7); ctx.fill();
+  // medidor de spindash
+  if(P.charge>0){
+    ctx.fillStyle='rgba(0,0,0,.3)'; ctx.fillRect(W/2-60, H-30, 120, 12);
+    ctx.fillStyle='#5cf'; ctx.fillRect(W/2-60, H-30, 120*(P.charge/12), 12);
+    ctx.fillStyle='#fff'; ctx.font='12px Trebuchet MS'; ctx.textAlign='center'; ctx.fillText('SPINDASH', W/2, H-46);
+  }
+  ctx.restore();
+}
+
+function centerText(lines){
+  ctx.save();
+  ctx.fillStyle='rgba(0,0,0,.55)'; ctx.fillRect(0,0,W,H);
+  ctx.textAlign='center'; ctx.textBaseline='middle';
+  lines.forEach((l,i)=>{
+    ctx.fillStyle=l.color||'#fff'; ctx.font=l.font||'bold 30px Trebuchet MS';
+    ctx.fillText(l.t, W/2, H/2 + l.dy);
+  });
+  ctx.restore();
+}
+
+/* ============================== RENDER ============================== */
+function render(){
+  ctx.save();
+  if(shake>0.3){ ctx.translate((Math.random()-.5)*shake,(Math.random()-.5)*shake); }
+  bg();
+
+  platforms.forEach(drawPlatform);
+  springs.forEach(drawSpring);
+  drawGoal();
+  rings.forEach(drawRing);
+  foes.forEach(drawFoe);
+
+  // partículas
+  for(const pt of particles){
+    ctx.globalAlpha=Math.max(0,pt.life);
+    ctx.fillStyle=pt.color; ctx.fillRect(pt.x-camX-2, pt.y-camY-2, 4,4);
+  }
+  ctx.globalAlpha=1;
+
+  if(state==='play'||state==='win'||state==='dead') drawHero();
+
+  ctx.restore();
+  drawHUD();
+
+  if(state==='title'){
+    centerText([
+      {t:'SPINDASH SPRINT', dy:-90, color:'#ffd166', font:'bold 56px Trebuchet MS'},
+      {t:'demonstração de plataforma com física de momentum', dy:-44, font:'18px Trebuchet MS', color:'#cde'},
+      {t:'← →  mover     espaço / ↑  pular', dy:6, font:'20px Trebuchet MS'},
+      {t:'↓ (parado) segura + pulo  →  carregar SPINDASH', dy:38, font:'20px Trebuchet MS', color:'#9cf'},
+      {t:'pule sobre os robôs · colete anéis · chegue à META', dy:74, font:'16px Trebuchet MS', color:'#bcd'},
+      {t:'▶  pressione ESPAÇO ou toque para começar', dy:124, font:'bold 22px Trebuchet MS', color:'#fff'},
+    ]);
+  } else if(state==='dead'){
+    centerText([
+      {t:'GAME OVER', dy:-40, color:'#e33', font:'bold 56px Trebuchet MS'},
+      {t:'Você coletou '+P.rings+' anéis nesta vida', dy:18, font:'18px Trebuchet MS'},
+      {t:'Pressione R ou toque para tentar de novo', dy:60, font:'20px Trebuchet MS', color:'#9cf'},
+    ]);
+  } else if(state==='win'){
+    const bestTxt = best!==null ? 'Melhor tempo: '+(+best).toFixed(1)+'s' : '';
+    centerText([
+      {t:'NÍVEL CONCLUÍDO!', dy:-90, color:'#ffd166', font:'bold 52px Trebuchet MS'},
+      {t:'Tempo: '+timer.toFixed(1)+'s', dy:-30, font:'24px Trebuchet MS'},
+      {t:'Anéis: '+P.rings, dy:6, font:'24px Trebuchet MS', color:'#ffd11a'},
+      {t:bestTxt, dy:42, font:'18px Trebuchet MS', color:'#9cf'},
+      {t:'Pressione R ou toque para jogar de novo', dy:96, font:'20px Trebuchet MS', color:'#cde'},
+    ]);
+  }
+}
+
+/* iniciar/reiniciar via espaço ou toque nas telas */
+function tryStart(){
+  if(state==='title'){ resetGame(); }
+  else if(state==='dead'||state==='win'){ resetGame(); }
+}
+window.addEventListener('keydown', e=>{ if(e.code==='Space') tryStart(); });
+cv.addEventListener('pointerdown', ()=>{ actx(); tryStart(); });
+document.getElementById('bJ').addEventListener('touchstart', ()=>{ if(state!=='play') tryStart(); });
+
+/* ============================== LOOP ============================== */
+let acc=0, last=performance.now();
+function loop(now){
+  const dt=Math.min(50, now-last); last=now; acc+=dt;
+  // passo fixo 60fps
+  while(acc>=1000/60){ update(); acc-=1000/60; }
+  render();
+  requestAnimationFrame(loop);
+}
+buildRings(); buildFoes();
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>
